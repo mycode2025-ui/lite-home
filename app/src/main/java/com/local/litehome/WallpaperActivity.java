@@ -16,6 +16,8 @@ import android.view.View;
 import android.view.accessibility.AccessibilityManager;
 import android.widget.Toast;
 
+import java.io.File;
+
 public final class WallpaperActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -23,17 +25,20 @@ public final class WallpaperActivity extends Activity {
     }
 
     final class Gallery extends View {
+        private static final int COLUMNS = 3;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
         private final Path thumbnailClip = new Path();
         private final RectF drawRect = new RectF();
         private final MouseRemote mouseRemote = new MouseRemote();
-        private final Bitmap[] thumbnails = new Bitmap[4];
+        private final Bitmap[] thumbnails = new Bitmap[7];
         private final int[] colors = {0xffd08a2e, 0xff1596e8, 0xff0f8ca0,
                 0xff27a8be, 0xff15689a, 0xff6b487b};
         private final String[] names = {"当贝沙漠", "碧海小舟", "海岛度假",
-                "椰林海湾", "深海蓝", "暮色紫"};
+                "椰林海湾", "深海蓝", "暮色紫", "自定义图片"};
         private final int[] pictures = {R.drawable.bg_launcher_default_new, R.drawable.wall_ocean_boat,
-                R.drawable.wall_ocean_lagoon, R.drawable.wall_ocean_island, 0, 0};
+                R.drawable.wall_ocean_lagoon, R.drawable.wall_ocean_island, 0, 0, 0};
+        private final boolean hasCustom;
+        private final int itemCount;
         private int focus;
         private boolean active = true;
 
@@ -42,7 +47,9 @@ public final class WallpaperActivity extends Activity {
             setFocusable(true);
             setFocusableInTouchMode(true);
             setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_YES);
-            focus = Math.max(0, Math.min(5,
+            hasCustom = new File(getFilesDir(), LocalHttpServer.CUSTOM_WALLPAPER_FILE).exists();
+            itemCount = hasCustom ? 7 : 6;
+            focus = Math.max(0, Math.min(itemCount - 1,
                     getSharedPreferences("home", MODE_PRIVATE).getInt("wallpaper", 0)));
             updateAccessibility(false);
             new Thread(() -> {
@@ -56,8 +63,26 @@ public final class WallpaperActivity extends Activity {
                     }
                     thumbnails[i] = decoded;
                 }
+                if (active && hasCustom) {
+                    Bitmap custom = decodeCustomThumbnail();
+                    if (active) thumbnails[6] = custom;
+                }
                 if (active) postInvalidate();
             }, "litehome-wallpaper-thumbnails").start();
+        }
+
+        private Bitmap decodeCustomThumbnail() {
+            File file = new File(getFilesDir(), LocalHttpServer.CUSTOM_WALLPAPER_FILE);
+            String path = file.getAbsolutePath();
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+            int sample = 1;
+            while (bounds.outWidth / sample > 480 || bounds.outHeight / sample > 480) sample *= 2;
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = sample;
+            return BitmapFactory.decodeFile(path, options);
         }
 
         @Override protected void onDetachedFromWindow() {
@@ -81,14 +106,14 @@ public final class WallpaperActivity extends Activity {
             float gapX = width * .045f, rowStep = height * .35f;
             int selectedWallpaper = getSharedPreferences("home", MODE_PRIVATE)
                     .getInt("wallpaper", 0);
-            for (int index = 0; index < 6; index++) {
-                int row = index / 3, column = index % 3;
+            for (int index = 0; index < itemCount; index++) {
+                int row = index / COLUMNS, column = index % COLUMNS;
                 drawRect.set(left + column * (cardW + gapX), top + row * rowStep,
                         left + column * (cardW + gapX) + cardW, top + row * rowStep + cardH);
                 boolean focused = index == focus;
                 RectF rect = TvTheme.focusedRect(drawRect, focused);
                 TvTheme.drawCard(canvas, paint, rect, focused, TvTheme.SURFACE, unit);
-                if (pictures[index] != 0 && thumbnails[index] != null) {
+                if ((pictures[index] != 0 || index == 6) && thumbnails[index] != null) {
                     thumbnailClip.reset();
                     thumbnailClip.addRoundRect(rect, TvTheme.CORNER_RADIUS * unit,
                             TvTheme.CORNER_RADIUS * unit, Path.Direction.CW);
@@ -97,7 +122,7 @@ public final class WallpaperActivity extends Activity {
                     canvas.drawBitmap(thumbnails[index], null, rect, paint);
                     canvas.restoreToCount(save);
                 } else {
-                    paint.setColor(pictures[index] == 0 ? colors[index] : 0xff3d4c55);
+                    paint.setColor(pictures[index] == 0 ? colors[index % colors.length] : 0xff3d4c55);
                     canvas.drawRoundRect(rect, TvTheme.CORNER_RADIUS * unit,
                             TvTheme.CORNER_RADIUS * unit, paint);
                 }
@@ -125,10 +150,15 @@ public final class WallpaperActivity extends Activity {
                 finish();
                 return true;
             }
-            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT && focus > 0) focus--;
-            else if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT && focus < 5) focus++;
-            else if (keyCode == KeyEvent.KEYCODE_DPAD_UP && focus >= 3) focus -= 3;
-            else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && focus + 3 < 6) focus += 3;
+            if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT && focus % COLUMNS > 0) focus--;
+            else if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+                    && focus % COLUMNS + 1 < COLUMNS && focus + 1 < itemCount) focus++;
+            else if (keyCode == KeyEvent.KEYCODE_DPAD_UP && focus >= COLUMNS) focus -= COLUMNS;
+            else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) {
+                int next = GridNavigation.down(focus, itemCount, COLUMNS);
+                if (next == focus) return true;
+                focus = next;
+            }
             else if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
                 getSharedPreferences("home", MODE_PRIVATE).edit().putInt("wallpaper", focus).apply();
                 Toast.makeText(WallpaperActivity.this, "壁纸已设置", Toast.LENGTH_SHORT).show();
@@ -160,13 +190,13 @@ public final class WallpaperActivity extends Activity {
             float left = getWidth() * .08f, top = getHeight() * .20f;
             float cardW = getWidth() * .25f, cardH = getHeight() * .23f;
             float gapX = getWidth() * .045f, rowStep = getHeight() * .35f;
-            int row = index / 3, column = index % 3;
+            int row = index / COLUMNS, column = index % COLUMNS;
             return new RectF(left + column * (cardW + gapX), top + row * rowStep,
                     left + column * (cardW + gapX) + cardW, top + row * rowStep + cardH);
         }
 
         private boolean handleMouseTap(float x, float y) {
-            for (int index = 0; index < 6; index++) {
+            for (int index = 0; index < itemCount; index++) {
                 if (wallpaperRect(index).contains(x, y)) {
                     focus = index;
                     updateAccessibility(false);
@@ -182,7 +212,7 @@ public final class WallpaperActivity extends Activity {
         }
 
         private void updateAccessibility(boolean announce) {
-            String text = "壁纸，" + names[focus] + "，第 " + (focus + 1) + " 项，共 6 项";
+            String text = "壁纸，" + names[focus] + "，第 " + (focus + 1) + " 项，共 " + itemCount + " 项";
             setContentDescription(text);
             if (announce) {
                 AccessibilityManager manager = (AccessibilityManager) getSystemService(ACCESSIBILITY_SERVICE);
@@ -191,3 +221,4 @@ public final class WallpaperActivity extends Activity {
         }
     }
 }
+

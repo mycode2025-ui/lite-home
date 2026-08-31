@@ -7,6 +7,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
@@ -14,6 +15,7 @@ import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
@@ -37,9 +39,11 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Date;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -121,8 +125,19 @@ public class HomeActivity extends Activity {
         super.onDestroy();
     }
 
+    @Override public void onBackPressed() {
+        if (home != null) home.key(KeyEvent.KEYCODE_BACK);
+    }
+
     @Override public boolean onKeyDown(int keyCode, KeyEvent event) {
-        if (event.getRepeatCount() == 0 && home != null) home.cancelScheduledAutoStart(true);
+        if (event.getRepeatCount() == 0 && home != null) {
+            home.noteUserActivity();
+            home.cancelScheduledAutoStart(true);
+        }
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            if (home != null) home.key(keyCode);
+            return true;
+        }
         if (event.getRepeatCount() == 0 && home != null && home.numberKeyPressed(keyCode)) return true;
         if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER) {
             if (event.getRepeatCount() == 0) event.startTracking();
@@ -162,6 +177,9 @@ public class HomeActivity extends Activity {
         private static final long BOOT_PENDING_MAX_AGE_MS = 120_000L;
         private static final long AUTO_START_DELAY_MS = 1_000L;
         private static final long AUTO_START_DEBOUNCE_MS = 30_000L;
+        private static final int TOP_FOCUS_WIFI = -4;
+        private static final int TOP_FOCUS_SETTINGS = -1;
+        private final String[] topButtons = {"Wi-Fi", "蓝牙", "显示", "设置"};
 
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
         private final Path popupPointer = new Path();
@@ -179,6 +197,8 @@ public class HomeActivity extends Activity {
         private Drawable activeWallpaper;
         private LinearGradient blueGradient;
         private LinearGradient purpleGradient;
+        private Bitmap customWallpaperBitmap;
+        private boolean customWallpaperLoadRequested;
         private int gradientWidth;
         private int gradientHeight;
         private int activeWallpaperId = Integer.MIN_VALUE;
@@ -206,6 +226,7 @@ public class HomeActivity extends Activity {
         private int pageSlideDirection;
         private int focusAnimationMs = FocusAnimationSettings.DEFAULT_MS;
         private int focusScalePercent = FocusScaleSettings.DEFAULT_PERCENT;
+        private long lastUserActivityAt;
 
         private final Runnable clockTick = new Runnable() {
             @Override public void run() {
@@ -216,6 +237,7 @@ public class HomeActivity extends Activity {
         };
         private final Runnable weatherTick = () -> requestWeather(false);
         private final Runnable autoStartPoll = this::consumeAutoStart;
+        private final Runnable screensaverIdle = this::maybeStartScreensaver;
         private final Runnable delayedAutoStart = () -> {
             String packageName = scheduledAutoStartPackage;
             scheduledAutoStartPackage = "";
@@ -252,6 +274,7 @@ public class HomeActivity extends Activity {
             reloadApps();
             ui.post(clockTick);
             requestWeather(false);
+            noteUserActivity();
         }
 
         void onHostResume() {
@@ -269,6 +292,19 @@ public class HomeActivity extends Activity {
                 preferences.edit().remove("weather_refresh").apply();
                 requestWeather(true);
             }
+            if (preferences.getBoolean("wallpaper_custom_dirty", false)) {
+                preferences.edit().remove("wallpaper_custom_dirty").apply();
+                customWallpaperBitmap = null;
+                customWallpaperLoadRequested = false;
+                if (activeWallpaperId == 6) activeWallpaperId = Integer.MIN_VALUE;
+            }
+            if (preferences.getBoolean("shortcuts_dirty", false)) {
+                preferences.edit().remove("shortcuts_dirty").apply();
+                shortcuts.clear();
+                loadShortcuts();
+                if (!allApps) focus = clamp(focus, shortcuts.size());
+            }
+            noteUserActivity();
             invalidate();
         }
 
@@ -276,6 +312,7 @@ public class HomeActivity extends Activity {
             // HOME must reuse the existing view. Close transient launcher layers without
             // rebuilding the activity, rescanning apps or reloading the wallpaper.
             cancelScheduledAutoStart(true);
+            noteUserActivity();
             allApps = false;
             popup = 0;
             popupFocus = 0;
@@ -287,6 +324,7 @@ public class HomeActivity extends Activity {
         }
 
         void onHostStop() {
+            ui.removeCallbacks(screensaverIdle);
             if (!isInteractive()) onScreenOff();
         }
 
@@ -308,6 +346,33 @@ public class HomeActivity extends Activity {
             return power == null || power.isInteractive();
         }
 
+        void noteUserActivity() {
+            lastUserActivityAt = SystemClock.elapsedRealtime();
+            scheduleScreensaver();
+        }
+
+        private void scheduleScreensaver() {
+            ui.removeCallbacks(screensaverIdle);
+            if (destroyed) return;
+            int timeout = ScreensaverSettings.normalize(preferences().getInt(
+                    ScreensaverSettings.PREF_KEY, ScreensaverSettings.DEFAULT_MS));
+            if (timeout <= 0) return;
+            ui.postDelayed(screensaverIdle, timeout);
+        }
+
+        private void maybeStartScreensaver() {
+            if (destroyed || !hasWindowFocus() || !isInteractive()) return;
+            int timeout = ScreensaverSettings.normalize(preferences().getInt(
+                    ScreensaverSettings.PREF_KEY, ScreensaverSettings.DEFAULT_MS));
+            if (timeout <= 0) return;
+            if (SystemClock.elapsedRealtime() - lastUserActivityAt < timeout) {
+                scheduleScreensaver();
+                return;
+            }
+            ui.removeCallbacks(screensaverIdle);
+            startActivity(new Intent(HomeActivity.this, ScreensaverActivity.class));
+        }
+
         void close() {
             destroyed = true;
             loadGeneration++;
@@ -324,6 +389,7 @@ public class HomeActivity extends Activity {
             if (apps.isEmpty()) loadingApps = true;
             new Thread(() -> {
                 ArrayList<AppEntry> fresh = AppCatalog.load(HomeActivity.this);
+                applyCustomAppOrder(fresh);
                 for (int i = 0; i < fresh.size(); i++) {
                     fresh.get(i).color = iconColor(fresh.get(i).icon, colors[i % colors.length]);
                 }
@@ -341,6 +407,46 @@ public class HomeActivity extends Activity {
                     invalidate();
                 });
             }, "litehome-app-catalog").start();
+        }
+
+        /** Reorders a freshly scanned (alphabetical) app list according to any saved custom
+         *  order from {@link #moveApp}, appending newly installed apps (not yet ordered) at the
+         *  end in their alphabetical position, and silently dropping ids of uninstalled apps. */
+        private void applyCustomAppOrder(ArrayList<AppEntry> fresh) {
+            ArrayList<String> savedOrder = new ArrayList<>();
+            File file = new File(getFilesDir(), "app_order.conf");
+            try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
+                for (String line; (line = reader.readLine()) != null; ) {
+                    line = line.trim();
+                    if (!line.isEmpty() && !line.startsWith("#")) savedOrder.add(line);
+                }
+            } catch (Exception ignored) {}
+            if (savedOrder.isEmpty()) return;
+            Map<String, AppEntry> byId = new LinkedHashMap<>();
+            for (AppEntry app : fresh) byId.put(app.stableId(), app);
+            ArrayList<AppEntry> ordered = new ArrayList<>();
+            for (String id : savedOrder) {
+                AppEntry app = byId.remove(id);
+                if (app != null) ordered.add(app);
+            }
+            ordered.addAll(byId.values());
+            fresh.clear();
+            fresh.addAll(ordered);
+        }
+
+        private void saveAppOrder() {
+            try (PrintWriter writer = new PrintWriter(new File(getFilesDir(), "app_order.conf"))) {
+                writer.println("# LiteHome 4.0 all-apps custom order");
+                for (AppEntry app : apps) writer.println(app.stableId());
+            } catch (Exception error) {
+                Toast.makeText(HomeActivity.this, "应用顺序保存失败", Toast.LENGTH_SHORT).show();
+            }
+        }
+
+        private void moveApp(int from, int to) {
+            java.util.Collections.swap(apps, from, to);
+            focus = to;
+            saveAppOrder();
         }
 
         private int clamp(int value, int size) {
@@ -600,9 +706,58 @@ public class HomeActivity extends Activity {
             else if (selected == 1) activeWallpaper = getDrawable(R.drawable.wall_ocean_boat);
             else if (selected == 2) activeWallpaper = getDrawable(R.drawable.wall_ocean_lagoon);
             else if (selected == 3) activeWallpaper = getDrawable(R.drawable.wall_ocean_island);
+            else if (selected == 6) activeWallpaper = customWallpaperDrawable();
             else activeWallpaper = null;
             activeWallpaperId = selected;
             return activeWallpaper;
+        }
+
+        /** Lazily decodes the WebUI-uploaded wallpaper (see {@link LocalHttpServer}) in the
+         *  background and caches the result; returns null (falling back to the gradient) until
+         *  the first decode completes, then invalidates once if wallpaper 6 is still selected. */
+        private Drawable customWallpaperDrawable() {
+            if (customWallpaperBitmap != null) return new BitmapDrawable(getResources(), customWallpaperBitmap);
+            if (!customWallpaperLoadRequested) {
+                customWallpaperLoadRequested = true;
+                final int targetWidth = Math.max(1, getWidth());
+                final int targetHeight = Math.max(1, getHeight());
+                new Thread(() -> {
+                    Bitmap decoded;
+                    try {
+                        decoded = decodeSampledCustomWallpaper(targetWidth, targetHeight);
+                    } catch (Throwable ignored) {
+                        decoded = null;
+                    }
+                    Bitmap finalDecoded = decoded;
+                    ui.post(() -> {
+                        customWallpaperLoadRequested = false;
+                        if (destroyed) return;
+                        customWallpaperBitmap = finalDecoded;
+                        if (preferences().getInt("wallpaper", 0) == 6) {
+                            activeWallpaperId = Integer.MIN_VALUE;
+                            invalidate();
+                        }
+                    });
+                }, "litehome-custom-wallpaper").start();
+            }
+            return null;
+        }
+
+        private Bitmap decodeSampledCustomWallpaper(int targetWidth, int targetHeight) {
+            File file = new File(getFilesDir(), LocalHttpServer.CUSTOM_WALLPAPER_FILE);
+            if (!file.exists()) return null;
+            String path = file.getAbsolutePath();
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+            int sample = 1;
+            while (bounds.outWidth / sample > targetWidth * 2 || bounds.outHeight / sample > targetHeight * 2) {
+                sample *= 2;
+            }
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inSampleSize = sample;
+            return BitmapFactory.decodeFile(path, options);
         }
 
         @Override protected void onDraw(Canvas canvas) {
@@ -658,15 +813,23 @@ public class HomeActivity extends Activity {
                     top + cardHeight * .90f, paint);
             paint.setTextAlign(Paint.Align.LEFT);
 
-            paint.setTextSize(Math.max(22 * unit, height * .027f));
-            canvas.drawText("设置", width - width * .075f, height * .065f, paint);
-            if (focus < 0) {
-                paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(3 * unit);
-                canvas.drawRoundRect(new RectF(width - width * .105f, height * .018f,
-                        width - width * .018f, height * .085f), 12 * unit, 12 * unit, paint);
+            paint.setTextAlign(Paint.Align.CENTER);
+            paint.setTextSize(Math.max(20 * unit, height * .024f));
+            for (int index = 0; index < topButtons.length; index++) {
+                RectF button = topButtonRect(width, height, index);
+                boolean selected = !allApps && focus == topFocusForIndex(index);
                 paint.setStyle(Paint.Style.FILL);
+                paint.setColor(Color.WHITE);
+                canvas.drawText(topButtons[index], button.centerX(),
+                        button.centerY() + height * .012f, paint);
+                if (selected) {
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(3 * unit);
+                    canvas.drawRoundRect(button, 12 * unit, 12 * unit, paint);
+                    paint.setStyle(Paint.Style.FILL);
+                }
             }
+            paint.setTextAlign(Paint.Align.LEFT);
 
             float margin = width * .047f, gap = width * .032f;
             float cardW = (width - margin * 2 - gap * 4) / 5f;
@@ -872,6 +1035,12 @@ public class HomeActivity extends Activity {
             return value.substring(0, Math.max(0, end)) + suffix;
         }
 
+        private String[] popupItems() {
+            return popup == 1
+                    ? new String[]{"替换快捷应用", "向左移动", "向右移动"}
+                    : new String[]{"打开", "向左移动", "向右移动", "应用信息", "卸载"};
+        }
+
         private void drawPopup(Canvas canvas, int width, int height) {
             if (popup == 2) {
                 paint.setColor(0xee202a30);
@@ -881,16 +1050,10 @@ public class HomeActivity extends Activity {
                         "选择快捷应用", PICKER_FOCUS_BASE);
                 return;
             }
-            String[] items = popup == 1
-                    ? new String[]{"替换快捷应用", "向左移动", "向右移动"}
-                    : new String[]{"打开", "应用信息", "卸载"};
+            String[] items = popupItems();
             RectF anchor = popup == 1 ? shortcutTileRect(width, height, shortcutSlot)
                     : allAppsTileRect(width, height, focus);
-            // Context menus are narrower than their tiles. Dim the grid underneath so a tile
-            // in the following row cannot peek out around the menu, then restore the anchor.
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(0x99000000);
-            canvas.drawRect(0, 0, width, height, paint);
             if (popup == 1 && shortcutSlot >= 0 && shortcutSlot < shortcuts.size()) {
                 drawTile(canvas, shortcutSlot, anchor, shortcuts.get(shortcutSlot), true,
                         HOME_FOCUS_BASE + shortcutSlot);
@@ -898,35 +1061,51 @@ public class HomeActivity extends Activity {
                 drawTile(canvas, focus, anchor, apps.get(focus), true,
                         ALL_APPS_FOCUS_BASE + focus);
             }
-            float popupWidth = anchor.width() * .88f;
-            float rowHeight = height * .085f, gap = height * .010f;
-            float popupHeight = items.length * rowHeight + (items.length - 1) * gap;
+            float unit = scale();
+            float textSize = 21 * unit;
+            paint.setTextSize(textSize);
+            float maxTextWidth = 0f;
+            for (String item : items) maxTextWidth = Math.max(maxTextWidth, paint.measureText(item));
+            // Size the menu to its longest label instead of a fixed fraction of the tile, so a
+            // short menu (all-apps) is noticeably narrower than the anchoring tile.
+            float horizontalPadding = 22f * unit;
+            float popupWidth = Math.min(anchor.width() * .78f,
+                    Math.max(anchor.width() * .38f, maxTextWidth + horizontalPadding * 2f));
+            float rowHeight = height * .062f;
+            float popupHeight = items.length * rowHeight;
             PopupLayout.Box box = PopupLayout.place(width, height,
                     anchor.left, anchor.top, anchor.right, anchor.bottom,
                     popupWidth, popupHeight, width * .02f, height * .018f);
             float panelPaddingX = anchor.width() * .03f, panelPaddingY = height * .010f;
             RectF panel = new RectF(box.left - panelPaddingX, box.top - panelPaddingY,
                     box.right + panelPaddingX, box.bottom + panelPaddingY);
-            // The compact menu deliberately stays narrower than the app tile. Fully mask the
-            // two slim side gutters so colorful tiles in the row underneath never bleed through.
-            paint.setColor(0xff081018);
-            canvas.drawRect(anchor.left, panel.top, panel.left, panel.bottom, paint);
-            canvas.drawRect(panel.right, panel.top, anchor.right, panel.bottom, paint);
             RectF shadow = new RectF(panel);
             shadow.offset(0, height * .008f);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(0x66000000);
-            canvas.drawRoundRect(shadow, 18 * scale(), 18 * scale(), paint);
+            canvas.drawRoundRect(shadow, 18 * unit, 18 * unit, paint);
             paint.setColor(TvTheme.SURFACE);
-            canvas.drawRoundRect(panel, 18 * scale(), 18 * scale(), paint);
+            canvas.drawRoundRect(panel, 18 * unit, 18 * unit, paint);
             drawPopupPointer(canvas, anchor, box, panelPaddingY);
+            // A flat list with a thin divider between rows and a soft highlight only on the
+            // focused item reads far cleaner on a TV than a stack of individually bordered cards.
             for (int i = 0; i < items.length; i++) {
-                RectF rowBase = new RectF(box.left, box.top + i * (rowHeight + gap), box.right,
-                        box.top + i * (rowHeight + gap) + rowHeight);
-                boolean selected = i == popupFocus;
-                RectF row = TvTheme.focusedRect(rowBase, selected);
-                TvTheme.drawCard(canvas, paint, row, selected, TvTheme.SURFACE_MUTED, scale());
-                paint.setTextSize(24 * scale());
+                RectF row = new RectF(box.left, box.top + i * rowHeight, box.right,
+                        box.top + (i + 1) * rowHeight);
+                if (i > 0) {
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(Math.max(1f, unit));
+                    paint.setColor(0x1cffffff);
+                    canvas.drawLine(row.left + 16 * unit, row.top, row.right - 16 * unit, row.top, paint);
+                    paint.setStyle(Paint.Style.FILL);
+                }
+                if (i == popupFocus) {
+                    RectF highlight = new RectF(row);
+                    highlight.inset(6 * unit, 5 * unit);
+                    paint.setColor(TvTheme.FOCUS_SURFACE);
+                    canvas.drawRoundRect(highlight, 12 * unit, 12 * unit, paint);
+                }
+                paint.setTextSize(textSize);
                 paint.setColor(TvTheme.TEXT_PRIMARY);
                 paint.setTextAlign(Paint.Align.CENTER);
                 canvas.drawText(items[i], row.centerX(),
@@ -979,7 +1158,7 @@ public class HomeActivity extends Activity {
                 popup = 3;
                 popupFocus = 0;
             } else if (focus < 0) {
-                startActivity(new Intent(HomeActivity.this, SettingsActivity.class));
+                activateTopButton();
                 return;
             } else if (focus < shortcuts.size()) {
                 popup = 1;
@@ -992,10 +1171,12 @@ public class HomeActivity extends Activity {
         boolean key(int keyCode) {
             if (popup > 0) return popupKey(keyCode);
             int size = allApps ? apps.size() : shortcuts.size();
-            if (keyCode == KeyEvent.KEYCODE_BACK && allApps) {
-                allApps = false;
-                focus = clamp(focus, shortcuts.size());
-                changed(true);
+            if (keyCode == KeyEvent.KEYCODE_BACK) {
+                if (allApps) {
+                    allApps = false;
+                    focus = clamp(focus, shortcuts.size());
+                    changed(true);
+                }
                 return true;
             }
             if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && !allApps) {
@@ -1012,7 +1193,19 @@ public class HomeActivity extends Activity {
                 else if (allApps) {
                     allApps = false;
                     focus = clamp(focus, shortcuts.size());
-                } else if (focus >= 0) focus = -1;
+                } else if (focus >= 0) focus = TOP_FOCUS_SETTINGS;
+                changed(true);
+                return true;
+            }
+            if (!allApps && focus < 0 && keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+                    && focus > TOP_FOCUS_WIFI) {
+                focus--;
+                changed(true);
+                return true;
+            }
+            if (!allApps && focus < 0 && keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+                    && focus < TOP_FOCUS_SETTINGS) {
+                focus++;
                 changed(true);
                 return true;
             }
@@ -1059,12 +1252,60 @@ public class HomeActivity extends Activity {
                 changed(true);
                 return true;
             }
-            int max = 2;
+            int max = popupItems().length - 1;
             if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && popupFocus < max) popupFocus++;
             else if (keyCode == KeyEvent.KEYCODE_DPAD_UP && popupFocus > 0) popupFocus--;
             else return false;
             changed(true);
             return true;
+        }
+
+        private RectF topButtonRect(int width, int height, int index) {
+            float unit = scale();
+            paint.setTextSize(Math.max(20 * unit, height * .024f));
+            float pad = width * .006f;
+            float gap = width * .003f;
+            float top = height * .018f, bottom = height * .085f;
+            float right = width * .982f;
+            for (int i = topButtons.length - 1; i >= index; i--) {
+                float buttonWidth = paint.measureText(topButtons[i]) + pad * 2f;
+                if (i == index) return new RectF(right - buttonWidth, top, right, bottom);
+                right -= buttonWidth + gap;
+            }
+            return new RectF();
+        }
+
+        private int topFocusForIndex(int index) {
+            return TOP_FOCUS_WIFI + index;
+        }
+
+        private int topIndexForFocus() {
+            return focus - TOP_FOCUS_WIFI;
+        }
+
+        private void activateTopButton() {
+            int index = topIndexForFocus();
+            if (index < 0 || index >= topButtons.length) {
+                startActivity(new Intent(HomeActivity.this, SettingsActivity.class));
+                return;
+            }
+            if (index == topButtons.length - 1) {
+                startActivity(new Intent(HomeActivity.this, SettingsActivity.class));
+                return;
+            }
+            String label = topButtons[index];
+            String action = index == 0 ? Settings.ACTION_WIFI_SETTINGS
+                    : index == 1 ? Settings.ACTION_BLUETOOTH_SETTINGS
+                    : Settings.ACTION_DISPLAY_SETTINGS;
+            try {
+                startActivity(new Intent(action));
+            } catch (RuntimeException ignored) {
+                try {
+                    startActivity(new Intent(Settings.ACTION_SETTINGS));
+                } catch (RuntimeException error) {
+                    Toast.makeText(HomeActivity.this, "无法打开" + label, Toast.LENGTH_SHORT).show();
+                }
+            }
         }
 
         void activate() {
@@ -1073,7 +1314,7 @@ public class HomeActivity extends Activity {
                 return;
             }
             if (focus < 0) {
-                startActivity(new Intent(HomeActivity.this, SettingsActivity.class));
+                activateTopButton();
                 return;
             }
             List<AppEntry> source = allApps ? apps : shortcuts;
@@ -1121,18 +1362,35 @@ public class HomeActivity extends Activity {
             }
             if (popup == 3 && focus >= 0 && focus < apps.size()) {
                 AppEntry app = apps.get(focus);
-                popup = 0;
-                if (popupFocus == 0) launch(app);
-                else if (popupFocus == 1) {
+                if (popupFocus == 0) {
+                    popup = 0;
+                    launch(app);
+                    changed(false);
+                } else if (popupFocus == 1 && focus > 0) {
+                    moveApp(focus, focus - 1);
+                    popup = 0;
+                    changed(true);
+                } else if (popupFocus == 2 && focus + 1 < apps.size()) {
+                    moveApp(focus, focus + 1);
+                    popup = 0;
+                    changed(true);
+                } else if (popupFocus == 3) {
+                    popup = 0;
                     Intent details = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                             Uri.parse("package:" + app.packageName));
                     safeStart(details, "无法打开应用信息");
-                } else {
+                    changed(false);
+                } else if (popupFocus == 4) {
+                    popup = 0;
                     Intent uninstall = new Intent(Intent.ACTION_DELETE,
                             Uri.parse("package:" + app.packageName));
                     safeStart(uninstall, "无法打开系统卸载界面");
+                    changed(false);
+                } else {
+                    // Move requested at an edge of the list (nothing to swap with); leave the
+                    // menu open rather than silently closing on an action that did nothing.
+                    changed(true);
                 }
-                changed(false);
             }
         }
 
@@ -1184,8 +1442,16 @@ public class HomeActivity extends Activity {
             String description;
             if (popup == 2) description = apps.isEmpty() ? "选择快捷应用，没有应用" :
                     "选择快捷应用，" + apps.get(clamp(popupFocus, apps.size())).label;
-            else if (popup > 0) description = "操作菜单，第 " + (popupFocus + 1) + " 项";
-            else if (focus < 0) description = "设置，按确认键打开";
+            else if (popup > 0) {
+                String[] items = popupItems();
+                int index = clamp(popupFocus, items.length);
+                description = "操作菜单，" + items[index] + "，第 " + (index + 1)
+                        + " 项，共 " + items.length + " 项";
+            }
+            else if (focus < 0) {
+                int index = Math.max(0, Math.min(topButtons.length - 1, topIndexForFocus()));
+                description = topButtons[index] + "，按确认键打开";
+            }
             else {
                 List<AppEntry> source = allApps ? apps : shortcuts;
                 description = source.isEmpty() ? (loadingApps ? "正在加载应用" : "没有应用")
@@ -1207,10 +1473,11 @@ public class HomeActivity extends Activity {
         }
 
         @Override public boolean onTouchEvent(MotionEvent event) {
-            if (event.getAction() == MotionEvent.ACTION_UP) {
-                if (!allApps && event.getY() < getHeight() * .10f
-                        && event.getX() > getWidth() * .88f) {
-                    focus = -1;
+            if (event.getAction() == MotionEvent.ACTION_DOWN) noteUserActivity();
+            if (event.getAction() == MotionEvent.ACTION_UP && !allApps) {
+                int tapped = topButtonAt(event.getX(), event.getY());
+                if (tapped >= 0) {
+                    focus = topFocusForIndex(tapped);
                     performClick();
                     return true;
                 }
@@ -1240,6 +1507,13 @@ public class HomeActivity extends Activity {
                 }
                 return true;
             }
+            int tapped = topButtonAt(x, y);
+            if (tapped >= 0) {
+                focus = topFocusForIndex(tapped);
+                changed(false);
+                activate();
+                return true;
+            }
             for (int index = 0; index < Math.min(5, shortcuts.size()); index++) {
                 if (shortcutTileRect(getWidth(), getHeight(), index).contains(x, y)) {
                     focus = index;
@@ -1251,7 +1525,16 @@ public class HomeActivity extends Activity {
             return true;
         }
 
+        private int topButtonAt(float x, float y) {
+            int width = getWidth(), height = getHeight();
+            for (int index = 0; index < topButtons.length; index++) {
+                if (topButtonRect(width, height, index).contains(x, y)) return index;
+            }
+            return -1;
+        }
+
         private boolean handleMouseKey(int keyCode) {
+            noteUserActivity();
             cancelScheduledAutoStart(true);
             if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
                 activate();

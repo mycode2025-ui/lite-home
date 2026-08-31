@@ -54,12 +54,13 @@ public final class SettingsActivity extends Activity {
     }
 
     final class SettingsView extends View {
-        private static final int ROWS = 7;
+        private static final int ROWS = 11;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.DITHER_FLAG);
         private final MouseRemote mouseRemote = new MouseRemote();
         private int row;
         private int pendingScalePercent;
         private int pendingAnimationMs;
+        private int pendingScreensaverMs;
 
         SettingsView() {
             super(SettingsActivity.this);
@@ -73,6 +74,7 @@ public final class SettingsActivity extends Activity {
         private void loadPendingSettings() {
             pendingScalePercent = savedScalePercent();
             pendingAnimationMs = savedAnimationMs();
+            pendingScreensaverMs = savedScreensaverMs();
         }
 
         void reloadSettings() {
@@ -91,22 +93,27 @@ public final class SettingsActivity extends Activity {
             TvTheme.drawPageBackground(canvas);
             paint.setColor(TvTheme.TEXT_PRIMARY);
             paint.setTextSize(TvTheme.TITLE_SIZE * unit);
-            canvas.drawText("通用设置", width * .08f, height * .09f, paint);
+            canvas.drawText("通用设置", width * .08f, height * .078f, paint);
             paint.setColor(TvTheme.TEXT_SECONDARY);
             paint.setTextSize(TvTheme.BODY_SIZE * unit);
-            canvas.drawText("管理启动、天气和桌面外观", width * .08f, height * .135f, paint);
+            canvas.drawText("管理启动、天气、外观和系统快捷入口", width * .08f, height * .128f, paint);
             String[] titles = {"自启动应用", "数字键快捷启动", "开机/唤醒启动", "天气城市", "壁纸库",
-                    "图标放大比例", "焦点动画时长"};
+                    "远程配置（WebUI）", "待机屏保", "图标放大比例", "焦点动画时长", "系统快捷设置", "帮助说明"};
             String[] subtitles = {
                     selectedAppLabel(),
                     "为遥控器数字键 0-9 绑定应用",
                     bootEnabled() ? "已开启：桌面显示 1 秒后打开所选应用" : "已关闭：开机和唤醒后仅显示桌面",
                     "选择天气城市或使用 IP 自动定位",
                     "选择首页背景壁纸",
+                    "在手机浏览器上远程编辑设置（仅限本页打开时）",
+                    settingSubtitle(ScreensaverSettings.label(pendingScreensaverMs),
+                            pendingScreensaverMs == savedScreensaverMs()),
                     settingSubtitle(FocusScaleSettings.label(pendingScalePercent),
                             pendingScalePercent == savedScalePercent()),
                     settingSubtitle(FocusAnimationSettings.label(pendingAnimationMs),
-                            pendingAnimationMs == savedAnimationMs())
+                            pendingAnimationMs == savedAnimationMs()),
+                    "跳转到系统 Wi-Fi、蓝牙或显示设置",
+                    "查看快捷方式、全部应用排序、数字键等使用说明"
             };
             for (int index = 0; index < ROWS; index++) {
                 drawRow(canvas, rowRect(width, height, index), titles[index], subtitles[index],
@@ -116,7 +123,7 @@ public final class SettingsActivity extends Activity {
 
         private RectF rowRect(int width, int height, int index) {
             float left = width * .16f, right = width * .84f;
-            float top = height * .155f, rowHeight = height * .082f, gap = height * .014f;
+            float top = height * .138f, rowHeight = height * .066f, gap = height * .007f;
             float y = top + index * (rowHeight + gap);
             return new RectF(left, y, right, y + rowHeight);
         }
@@ -134,8 +141,9 @@ public final class SettingsActivity extends Activity {
             if (index == 2) drawSwitch(canvas, rect, bootEnabled(), unit);
             else {
                 paint.setColor(TvTheme.TEXT_SECONDARY);
-                paint.setTextSize((index >= 5 ? 28 : 34) * unit);
-                canvas.drawText(index >= 5 ? "‹    ›" : "›", rect.right - rect.width() * .075f,
+                boolean stepped = index == 6 || index == 7 || index == 8;
+                paint.setTextSize((stepped ? 28 : 34) * unit);
+                canvas.drawText(stepped ? "‹    ›" : "›", rect.right - rect.width() * .075f,
                         rect.top + rect.height() * .58f, paint);
             }
         }
@@ -177,16 +185,24 @@ public final class SettingsActivity extends Activity {
                     FocusScaleSettings.PREF_KEY, FocusScaleSettings.DEFAULT_PERCENT));
         }
 
+        private int savedScreensaverMs() {
+            return ScreensaverSettings.normalize(preferences().getInt(
+                    ScreensaverSettings.PREF_KEY, ScreensaverSettings.DEFAULT_MS));
+        }
+
         private void adjustSelectedSetting(int direction) {
-            if (row == 5) pendingScalePercent = FocusScaleSettings.step(pendingScalePercent, direction);
-            else if (row == 6) pendingAnimationMs = FocusAnimationSettings.step(pendingAnimationMs, direction);
+            if (row == 6) pendingScreensaverMs = ScreensaverSettings.step(pendingScreensaverMs, direction);
+            else if (row == 7) pendingScalePercent = FocusScaleSettings.step(pendingScalePercent, direction);
+            else if (row == 8) pendingAnimationMs = FocusAnimationSettings.step(pendingAnimationMs, direction);
             refresh();
         }
 
         private void saveSelectedSetting() {
-            if (row == 5) preferences().edit().putInt(
+            if (row == 6) preferences().edit().putInt(
+                    ScreensaverSettings.PREF_KEY, pendingScreensaverMs).apply();
+            else if (row == 7) preferences().edit().putInt(
                     FocusScaleSettings.PREF_KEY, pendingScalePercent).apply();
-            else if (row == 6) preferences().edit().putInt(
+            else if (row == 8) preferences().edit().putInt(
                     FocusAnimationSettings.PREF_KEY, pendingAnimationMs).apply();
             refresh();
         }
@@ -214,6 +230,9 @@ public final class SettingsActivity extends Activity {
                 refresh();
             } else if (row == 3) startActivity(new Intent(SettingsActivity.this, WeatherActivity.class));
             else if (row == 4) startActivity(new Intent(SettingsActivity.this, WallpaperActivity.class));
+            else if (row == 5) startActivity(new Intent(SettingsActivity.this, RemoteConfigActivity.class));
+            else if (row == 9) startActivity(new Intent(SettingsActivity.this, QuickSettingsActivity.class));
+            else if (row == 10) startActivity(new Intent(SettingsActivity.this, HelpActivity.class));
             else saveSelectedSetting();
         }
 
@@ -242,7 +261,7 @@ public final class SettingsActivity extends Activity {
             for (int index = 0; index < ROWS; index++) {
                 if (rowRect(getWidth(), getHeight(), index).contains(x, y)) {
                     row = index;
-                    if (row >= 5) {
+                    if (row == 6 || row == 7 || row == 8) {
                         adjustSelectedSetting(1);
                         saveSelectedSetting();
                         return true;
@@ -266,10 +285,10 @@ public final class SettingsActivity extends Activity {
             }
             if (keyCode == KeyEvent.KEYCODE_DPAD_UP && row > 0) row--;
             else if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN && row + 1 < ROWS) row++;
-            else if (row >= 5 && keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+            else if ((row == 6 || row == 7 || row == 8) && keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
                 adjustSelectedSetting(-1);
                 return true;
-            } else if (row >= 5 && keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            } else if ((row == 6 || row == 7 || row == 8) && keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
                 adjustSelectedSetting(1);
                 return true;
             }
@@ -289,8 +308,12 @@ public final class SettingsActivity extends Activity {
                     "开机和唤醒启动，" + (bootEnabled() ? "已开启" : "已关闭"),
                     "天气城市",
                     "壁纸库",
+                    "远程配置，在手机浏览器上远程编辑设置",
+                    "待机屏保，选择" + ScreensaverSettings.label(pendingScreensaverMs),
                     "图标放大比例，选择" + FocusScaleSettings.label(pendingScalePercent),
-                    "焦点动画时长，选择" + FocusAnimationSettings.label(pendingAnimationMs)
+                    "焦点动画时长，选择" + FocusAnimationSettings.label(pendingAnimationMs),
+                    "系统快捷设置，跳转到 Wi-Fi、蓝牙或显示",
+                    "帮助说明"
             };
             String text = descriptions[row] + "，第 " + (row + 1) + " 项，共 " + ROWS + " 项";
             setContentDescription(text);

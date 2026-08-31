@@ -14,6 +14,15 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
         </intent>
+        <intent>
+            <action android:name="android.settings.WIFI_SETTINGS" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.BLUETOOTH_SETTINGS" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.DISPLAY_SETTINGS" />
+        </intent>
     </queries>
     <application android:theme="@style/AppTheme" android:label="Lite Home" android:icon="@drawable/ic_litehome" android:roundIcon="@drawable/ic_litehome" android:banner="@drawable/tv_banner" android:allowBackup="false" android:fullBackupContent="@xml/backup_rules" android:dataExtractionRules="@xml/data_extraction_rules" android:supportsRtl="true" android:usesCleartextTraffic="false" tools:targetApi="31">
         <activity android:name=".HomeActivity" android:screenOrientation="landscape"
@@ -28,6 +37,10 @@
         </activity>
         <activity android:name=".AutoStartActivity" android:screenOrientation="landscape" android:exported="false" />
         <activity android:name=".NumberKeyActivity" android:screenOrientation="landscape" android:exported="false" />
+        <activity android:name=".HelpActivity" android:screenOrientation="landscape" android:exported="false" />
+        <activity android:name=".RemoteConfigActivity" android:screenOrientation="landscape" android:exported="false" />
+        <activity android:name=".ScreensaverActivity" android:screenOrientation="landscape" android:exported="false" android:excludeFromRecents="true" />
+        <activity android:name=".QuickSettingsActivity" android:screenOrientation="landscape" android:exported="false" />
         <activity android:name=".SettingsActivity" android:screenOrientation="landscape" android:exported="false" />
         <activity android:name=".WallpaperActivity" android:screenOrientation="landscape" android:exported="false" />
         <activity android:name=".WeatherActivity" android:screenOrientation="landscape" android:exported="false" />

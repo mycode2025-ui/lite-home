@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lite Home 远程配置</title>
+<style>
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    background: #0d171f; color: #f3f6f8; margin: 0; padding: 16px 16px 48px; }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  p.hint { color: #93a6b3; font-size: 13px; margin: 0 0 16px; line-height: 1.5; }
+  .card { background: #182530; border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
+  .card h2 { font-size: 15px; margin: 0 0 10px; color: #d7e2ea; }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 9px 0; border-top: 1px solid #26343d; }
+  .row:first-of-type { border-top: none; }
+  .row span.label { flex: 1; font-size: 14px; }
+  select, input[type=text], input[type=password] { background: #0d171f; color: #f3f6f8;
+    border: 1px solid #33454f; border-radius: 6px; padding: 7px 9px; font-size: 14px; max-width: 60vw; }
+  select { max-width: 46vw; }
+  button { background: #3b6f92; color: #fff; border: none; border-radius: 6px;
+    padding: 9px 16px; font-size: 14px; white-space: nowrap; }
+  button:disabled { opacity: .5; }
+  button.secondary { background: #33454f; }
+  .status { font-size: 12px; color: #79c98a; min-height: 16px; margin-top: 6px; }
+  .status.err { color: #e3877f; }
+  input[type=file] { color: #cfd8de; font-size: 12px; max-width: 46vw; }
+  #content { display: none; }
+</style>
+</head>
+<body>
+<h1>Lite Home 远程配置</h1>
+<p class="hint">请输入电视屏幕上显示的 6 位 PIN 码完成校验后再进行修改。此页面仅在电视上打开了“远程配置”设置项时可用。</p>
+
+<div class="card">
+  <h2>身份校验</h2>
+  <div class="row">
+    <input id="pin" type="password" inputmode="numeric" placeholder="6 位 PIN 码" maxlength="6">
+    <button onclick="loadState()">连接</button>
+  </div>
+  <div id="connStatus" class="status"></div>
+</div>
+
+<div id="content">
+  <div class="card">
+    <h2>数字键快捷启动（0-9）</h2>
+    <div id="numberKeys"></div>
+  </div>
+
+  <div class="card">
+    <h2>桌面五个快捷方式</h2>
+    <div id="shortcuts"></div>
+  </div>
+
+  <div class="card">
+    <h2>天气城市</h2>
+    <div class="row">
+      <input id="cityInput" type="text" placeholder="留空表示自动定位">
+      <button onclick="saveCity()">保存</button>
+    </div>
+    <div id="cityStatus" class="status"></div>
+  </div>
+
+  <div class="card">
+    <h2>壁纸</h2>
+    <div class="row">
+      <span class="label">选择内置壁纸</span>
+      <select id="wallpaperSelect"></select>
+      <button onclick="saveWallpaper()">应用</button>
+    </div>
+    <div class="row">
+      <span class="label">上传自定义图片</span>
+      <input id="wallpaperFile" type="file" accept="image/*">
+      <button onclick="uploadWallpaper()">上传并应用</button>
+    </div>
+    <div id="wallpaperStatus" class="status"></div>
+  </div>
+</div>
+
+<script>
+var PIN = '';
+var STATE = null;
+var WALLPAPER_NAMES = ['当贝沙漠', '碧海小舟', '海岛度假', '椰林海湾', '深海蓝', '暮色紫'];
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"]/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
+  });
+}
+
+function jsonRequest(path, options) {
+  return fetch(path, options).then(function (response) {
+    return response.json().catch(function () { return {}; }).then(function (json) {
+      if (!response.ok) throw new Error(json.error || ('请求失败 (' + response.status + ')'));
+      return json;
+    });
+  }).catch(function (error) {
+    var message = error && error.message ? error.message : String(error);
+    if (message === 'Failed to fetch' || message.indexOf('NetworkError') >= 0
+        || message.indexOf('ERR_EMPTY') >= 0) {
+      throw new Error('无法连接电视，请保持“远程配置”页面打开后重新连接');
+    }
+    throw error;
+  });
+}
+
+function postForm(path, fields) {
+  var body = Object.keys(fields).map(function (key) {
+    return encodeURIComponent(key) + '=' + encodeURIComponent(fields[key]);
+  }).join('&');
+  return jsonRequest(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body,
+  });
+}
+
+function loadState() {
+  PIN = document.getElementById('pin').value.trim();
+  var status = document.getElementById('connStatus');
+  status.textContent = '连接中...';
+  status.className = 'status';
+  jsonRequest('/api/state?pin=' + encodeURIComponent(PIN)).then(function (data) {
+    STATE = data;
+    status.textContent = '已连接';
+    document.getElementById('content').style.display = 'block';
+    render();
+  }).catch(function (error) {
+    status.textContent = error.message;
+    status.className = 'status err';
+  });
+}
+
+function appOptionsHtml(selectedValue, useStableId) {
+  var html = '<option value="">未绑定</option>';
+  STATE.apps.forEach(function (app) {
+    var value = useStableId ? app.id : app.pkg;
+    var selectedAttr = value === selectedValue ? ' selected' : '';
+    html += '<option value="' + escapeHtml(value) + '"' + selectedAttr + '>'
+      + escapeHtml(app.label) + '</option>';
+  });
+  return html;
+}
+
+function render() {
+  var numberKeysContainer = document.getElementById('numberKeys');
+  numberKeysContainer.innerHTML = '';
+  for (var digit = 0; digit < 10; digit++) {
+    var current = STATE.numberKeys[String(digit)] || '';
+    var row = document.createElement('div');
+    row.className = 'row';
+    row.innerHTML = '<span class="label">数字键 ' + digit + '</span>'
+      + '<select data-digit="' + digit + '">' + appOptionsHtml(current, false) + '</select>';
+    numberKeysContainer.appendChild(row);
+  }
+  numberKeysContainer.querySelectorAll('select').forEach(function (select) {
+    select.addEventListener('change', function () {
+      saveNumberKey(select.getAttribute('data-digit'), select.value);
+    });
+  });
+
+  var shortcutsContainer = document.getElementById('shortcuts');
+  shortcutsContainer.innerHTML = '';
+  for (var slot = 0; slot < 5; slot++) {
+    var currentId = STATE.shortcuts[slot] || '';
+    var row2 = document.createElement('div');
+    row2.className = 'row';
+    row2.innerHTML = '<span class="label">快捷方式 ' + (slot + 1) + '</span>'
+      + '<select data-slot="' + slot + '">' + appOptionsHtml(currentId, true) + '</select>';
+    shortcutsContainer.appendChild(row2);
+  }
+  shortcutsContainer.querySelectorAll('select').forEach(function (select) {
+    select.addEventListener('change', function () {
+      saveShortcut(select.getAttribute('data-slot'), select.value);
+    });
+  });
+
+  document.getElementById('cityInput').value = STATE.weatherCity || '';
+
+  var wallpaperSelect = document.getElementById('wallpaperSelect');
+  wallpaperSelect.innerHTML = '';
+  WALLPAPER_NAMES.forEach(function (name, index) {
+    var option = document.createElement('option');
+    option.value = String(index);
+    option.textContent = name;
+    if (STATE.wallpaper.selected === index) option.selected = true;
+    wallpaperSelect.appendChild(option);
+  });
+  if (STATE.wallpaper.hasCustom) {
+    var customOption = document.createElement('option');
+    customOption.value = '6';
+    customOption.textContent = '自定义图片';
+    if (STATE.wallpaper.selected === 6) customOption.selected = true;
+    wallpaperSelect.appendChild(customOption);
+  }
+}
+
+function saveNumberKey(digit, pkg) {
+  postForm('/api/number-key', { pin: PIN, digit: digit, pkg: pkg })
+    .catch(function (error) { alert(error.message); });
+}
+
+function saveShortcut(slot, id) {
+  if (!id) { alert('请选择一个应用'); loadState(); return; }
+  postForm('/api/shortcut', { pin: PIN, slot: slot, id: id })
+    .catch(function (error) { alert(error.message); });
+}
+
+function saveCity() {
+  var city = document.getElementById('cityInput').value.trim();
+  var status = document.getElementById('cityStatus');
+  status.textContent = '保存中...';
+  status.className = 'status';
+  postForm('/api/weather', { pin: PIN, city: city }).then(function () {
+    status.textContent = '已保存';
+    status.className = 'status';
+  }).catch(function (error) {
+    status.textContent = error.message;
+    status.className = 'status err';
+  });
+}
+
+function saveWallpaper() {
+  var selected = document.getElementById('wallpaperSelect').value;
+  var status = document.getElementById('wallpaperStatus');
+  postForm('/api/wallpaper', { pin: PIN, selected: selected }).then(function () {
+    status.textContent = '已应用';
+    status.className = 'status';
+  }).catch(function (error) {
+    status.textContent = error.message;
+    status.className = 'status err';
+  });
+}
+
+function uploadWallpaper() {
+  var file = document.getElementById('wallpaperFile').files[0];
+  var status = document.getElementById('wallpaperStatus');
+  if (!file) {
+    status.textContent = '请先选择图片';
+    status.className = 'status err';
+    return;
+  }
+  var formData = new FormData();
+  formData.append('pin', PIN);
+  formData.append('image', file);
+  status.textContent = '上传中...';
+  status.className = 'status';
+  jsonRequest('/api/wallpaper/upload', { method: 'POST', body: formData }).then(function () {
+    status.textContent = '已上传并应用';
+    status.className = 'status';
+    loadState();
+  }).catch(function (error) {
+    status.textContent = error.message;
+    status.className = 'status err';
+  });
+}
+</script>
+</body>
+</html>
